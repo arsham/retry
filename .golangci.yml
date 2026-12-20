@@ -77,7 +77,6 @@ linters:
       ignore-decls:
         - t testing.T
         - i int
-        - fn repeatFunc
     wrapcheck:
       ignore-sigs:
         - (context.Context).Err()

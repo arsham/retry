@@ -10,6 +10,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRetryCallbackSlice(t *testing.T) {
+	t.Parallel()
+	r := retry.Retry{Attempts: 1}
+	var calls []int
+	first := func() error {
+		calls = append(calls, 1)
+		return nil
+	}
+	rest := []func() error{
+		func() error {
+			calls = append(calls, 2)
+			return nil
+		},
+		func() error {
+			calls = append(calls, 3)
+			return nil
+		},
+	}
+	require.NoError(t, r.Do(first, rest...))
+	require.NoError(t, r.DoContext(context.Background(), first, rest...))
+	assert.Equal(t, []int{1, 2, 3, 1, 2, 3}, calls)
+}
+
 func TestRetry_Do(t *testing.T) {
 	t.Parallel()
 	t.Run("Return", testRetryDoReturn)
