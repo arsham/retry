@@ -46,17 +46,12 @@ type Retry struct {
 	Attempts int
 }
 
-type repeatFunc func() error
-
 // Do calls fn until it returns nil or a StopError. It delays and retries if
 // the fn returns any errors or panics. The value of the returned error, or the
 // Err of a StopError, or an error with the panic message will be returned at
 // the last cycle.
-func (r Retry) Do(fn1 repeatFunc, fns ...repeatFunc) error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	return r.DoContext(ctx, fn1, fns...)
+func (r Retry) Do(fn1 func() error, fns ...func() error) error {
+	return r.DoContext(context.Background(), fn1, fns...)
 }
 
 // DoContext calls fn until it returns nil or a StopError. It delays and
@@ -64,7 +59,7 @@ func (r Retry) Do(fn1 repeatFunc, fns ...repeatFunc) error {
 // it will stop iterating and returns the error reported by ctx.Err() method.
 // The value of the returned error, or the Err of a StopError, or an error with
 // the panic message will be returned at the last cycle.
-func (r Retry) DoContext(ctx context.Context, fn1 repeatFunc, fns ...repeatFunc) error {
+func (r Retry) DoContext(ctx context.Context, fn1 func() error, fns ...func() error) error {
 	method := r.Method
 	if method == nil {
 		method = StandardDelay
@@ -92,9 +87,9 @@ func (r Retry) DoContext(ctx context.Context, fn1 repeatFunc, fns ...repeatFunc)
 
 var errPanic = errors.New("function caused a panic")
 
-func (r Retry) do(ctx context.Context, fn1 repeatFunc, fns ...repeatFunc) error {
+func (r Retry) do(ctx context.Context, fn1 func() error, fns ...func() error) error {
 	var err error
-	for _, fn := range append([]repeatFunc{fn1}, fns...) {
+	for _, callback := range append([]func() error{fn1}, fns...) {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -111,7 +106,7 @@ func (r Retry) do(ctx context.Context, fn1 repeatFunc, fns ...repeatFunc) error 
 					}
 				}
 			}()
-			err = fn()
+			err = callback()
 		}()
 		if err != nil {
 			return err
