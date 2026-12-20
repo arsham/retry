@@ -127,215 +127,94 @@ func testRetryDoPanic(t *testing.T) {
 }
 
 func testRetryDoSleep(t *testing.T) {
-	t.Run("StandardMethod", testRetryDoSleepStandardMethod)
-	t.Run("IncrementalMethod", testRetryDoSleepIncrementalMethod)
-	t.Run("IncrementalMaxMethod", testRetryDoSleepIncrementalMaxMethod)
-}
-
-func testRetryDoSleepStandardMethod(t *testing.T) {
 	t.Parallel()
-	// In this setup, we delay 10 times, So in 1 second there would be 10 calls.
-	count := 0
-	delay := 100 * time.Millisecond
-	l := &retry.Retry{
-		Attempts: 10,
-		Delay:    delay,
+	var waits []int
+	r := retry.Retry{Attempts: 3, Delay: 5 * time.Millisecond}
+	r.Method = func(attempt int, delay time.Duration) time.Duration {
+		waits = append(waits, attempt)
+		return retry.StandardDelay(attempt, delay)
 	}
-
-	started := time.Now()
-	err := l.Do(func() error {
-		count++
+	start := time.Now()
+	calls := 0
+	err := r.Do(func() error {
+		calls++
+		assert.GreaterOrEqual(t, time.Since(start), time.Duration(calls-1)*r.Delay)
 		return assert.AnError
 	})
-	finished := time.Now()
-
-	assert.Equal(t, l.Attempts, count)
 	require.ErrorIs(t, err, assert.AnError)
-
-	expected := started.Add(time.Second)
-	assert.WithinDurationf(t, expected, finished, delay,
-		"expected to take 1s, got %s", finished.Sub(started))
+	assert.Equal(t, 3, calls)
+	assert.Equal(t, []int{1, 2}, waits)
 }
 
-func testRetryDoSleepIncrementalMethod(t *testing.T) {
-	t.Run("UnderSecond", testRetryDoSleepIncrementalMethodUnderSecond)
-	t.Run("OverSecond", testRetryDoSleepIncrementalMethodOverSecond)
-	t.Run("Zero", testRetryDoSleepIncrementalMethodZero)
-}
-
-func testRetryDoSleepIncrementalMethodUnderSecond(t *testing.T) {
+func TestRetrySingleAttempt(t *testing.T) {
 	t.Parallel()
-	// In this setup, the delays would be (almost) 100, 200, 300, 400. So in almost
-	// 1 second there would be 4 calls. There is a 4*delay amount of wiggle added.
-	delay := 100 * time.Millisecond
-	l := &retry.Retry{
-		Attempts: 4,
-		Delay:    delay,
-		Method:   retry.IncrementalDelay,
-	}
+	r := retry.Retry{Attempts: 1, Method: func(int, time.Duration) time.Duration {
+		t.Fatal("unexpected delay after last attempt")
+		return 0
+	}}
+	require.ErrorIs(t, r.Do(func() error { return assert.AnError }), assert.AnError)
+}
 
-	count := 0
-	started := time.Now()
-	err := l.Do(func() error {
-		count++
+func TestRetryCancelBackoff(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	r := retry.Retry{Attempts: 2, Method: func(int, time.Duration) time.Duration {
+		time.AfterFunc(10*time.Millisecond, cancel)
+		return 2 * time.Second
+	}}
+	start := time.Now()
+	err := r.DoContext(ctx, func() error {
+		calls++
 		return assert.AnError
 	})
-	finished := time.Now()
-	expected := started.Add(time.Second)
-
-	assert.Equal(t, l.Attempts, count)
-	require.ErrorIs(t, err, assert.AnError)
-	assert.True(t, finished.After(expected),
-		"wanted to take more than %s, took %s", expected.Sub(started), finished.Sub(started),
-	)
-	assert.True(t, finished.Before(expected.Add(6*delay)),
-		"took (%s) more than expected: %s", finished.Sub(started), expected.Add(6*delay),
-	)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, calls)
+	assert.Less(t, time.Since(start), time.Second)
 }
 
-func testRetryDoSleepIncrementalMethodOverSecond(t *testing.T) {
+func TestRetryDeadline(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("slow test")
-	}
-	rty := &retry.Retry{
-		Attempts: 2,
-		Delay:    10 * time.Second,
-		Method:   retry.IncrementalDelay,
-	}
-
-	count := 0
-	started := time.Now()
-	err := rty.Do(func() error {
-		count++
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	r := retry.Retry{Attempts: 2, Delay: 2 * time.Second}
+	calls := 0
+	start := time.Now()
+	err := r.DoContext(ctx, func() error {
+		calls++
 		return assert.AnError
 	})
-	finished := time.Now()
-	expected := started.Add(3 * time.Second)
-
-	require.ErrorIs(t, err, assert.AnError)
-	assert.Equal(t, rty.Attempts, count)
-
-	assert.True(t, finished.After(expected),
-		"wanted to take more than %s, took %s", expected.Sub(started), finished.Sub(started),
-	)
-	assert.True(t, finished.Before(expected.Add(2*time.Second)),
-		"took (%s) more than expected: %s", finished.Sub(started), 4*time.Second,
-	)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, 1, calls)
+	assert.Less(t, time.Since(start), time.Second)
 }
 
-func testRetryDoSleepIncrementalMethodZero(t *testing.T) {
+func TestRetryMaxDelay(t *testing.T) {
 	t.Parallel()
-	l := &retry.Retry{
-		Attempts: 50,
-		Method:   retry.IncrementalDelay,
-	}
-
-	count := 0
-	started := time.Now()
-	err := l.Do(func() error {
-		count++
-		return assert.AnError
-	})
-	finished := time.Now()
+	r := retry.Retry{Attempts: 2, Delay: 2 * time.Second, MaxDelay: 5 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	err := r.DoContext(ctx, func() error { return assert.AnError })
 	require.ErrorIs(t, err, assert.AnError)
-	assert.Equal(t, l.Attempts, count)
-
-	expected := started.Add(time.Second)
-	assert.True(t, finished.Before(expected),
-		"took (%s) more than expected: %s", finished.Sub(started), time.Second,
-	)
+	assert.GreaterOrEqual(t, time.Since(start), r.MaxDelay)
+	assert.Less(t, time.Since(start), time.Second)
 }
 
-func testRetryDoSleepIncrementalMaxMethod(t *testing.T) {
-	t.Run("UnderSecond", testRetryDoSleepIncrementalMaxMethodUnderSecond)
-	t.Run("OverSecond", testRetryDoSleepIncrementalMaxMethodOverTwoSeconds)
-	t.Run("Zero", testRetryDoSleepIncrementalMaxMethodZero)
-}
-
-func testRetryDoSleepIncrementalMaxMethodUnderSecond(t *testing.T) {
+func TestIncrementalDelay(t *testing.T) {
 	t.Parallel()
-	// In this setup, the delays would be (almost) 100, 200, 300, 300. So in
-	// almost 900 ms there would be 4 calls. There is a 4*delay amount of
-	// wiggle added.
-	delay := 100 * time.Millisecond
-	rty := &retry.Retry{
-		Attempts: 4,
-		Delay:    delay,
-		Method:   retry.IncrementalDelayMax(delay * 3),
+	assert.Equal(t, time.Duration(0), retry.IncrementalDelay(1, 0))
+	assert.Equal(t, time.Second, retry.IncrementalDelay(2, time.Second))
+	capped := retry.IncrementalDelayMax(250 * time.Millisecond)
+	assert.Equal(t, 250*time.Millisecond, capped(3, 100*time.Millisecond))
+	assert.Equal(t, 250*time.Millisecond, capped(2, 1<<62))
+	for range 100 {
+		got := capped(2, 110*time.Millisecond)
+		assert.GreaterOrEqual(t, got, 220*time.Millisecond)
+		assert.LessOrEqual(t, got, 250*time.Millisecond)
+		assert.Less(t, capped(1, 100*time.Millisecond), 150*time.Millisecond)
 	}
-
-	count := 0
-	started := time.Now()
-	err := rty.Do(func() error {
-		count++
-		return assert.AnError
-	})
-	finished := time.Now()
-	expected := started.Add(900 * time.Millisecond)
-
-	assert.Equal(t, rty.Attempts, count)
-	require.ErrorIs(t, err, assert.AnError)
-	assert.True(t, finished.After(expected),
-		"wanted to take more than %s, took %s", expected.Sub(started), finished.Sub(started),
-	)
-	assert.True(t, finished.Before(expected.Add(6*delay)),
-		"took (%s) more than expected: %s", finished.Sub(started), expected.Add(6*delay),
-	)
-}
-
-func testRetryDoSleepIncrementalMaxMethodOverTwoSeconds(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("slow test")
-	}
-	l := &retry.Retry{
-		Attempts: 2,
-		Delay:    10 * time.Second,
-		Method:   retry.IncrementalDelayMax(2 * time.Second),
-	}
-
-	count := 0
-	started := time.Now()
-	err := l.Do(func() error {
-		count++
-		return assert.AnError
-	})
-	finished := time.Now()
-	expected := started.Add(4 * time.Second)
-
-	require.ErrorIs(t, err, assert.AnError)
-	assert.Equal(t, l.Attempts, count)
-
-	assert.True(t, finished.After(expected),
-		"wanted to take more than %s, took %s", expected.Sub(started), finished.Sub(started),
-	)
-	assert.True(t, finished.Before(expected.Add(2*2*time.Second)),
-		"took (%s) more than expected: %s", finished.Sub(started), 4*time.Second,
-	)
-}
-
-func testRetryDoSleepIncrementalMaxMethodZero(t *testing.T) {
-	t.Parallel()
-	rty := &retry.Retry{
-		Attempts: 50,
-		Method:   retry.IncrementalDelayMax(time.Second / 2),
-	}
-
-	count := 0
-	started := time.Now()
-	err := rty.Do(func() error {
-		count++
-		return assert.AnError
-	})
-	finished := time.Now()
-	require.ErrorIs(t, err, assert.AnError)
-	assert.Equal(t, rty.Attempts, count)
-
-	expected := started.Add(time.Second)
-	assert.True(t, finished.Before(expected),
-		"took (%s) more than expected: %s", finished.Sub(started), time.Second,
-	)
 }
 
 func testRetryDoMultiFunc(t *testing.T) {
@@ -444,4 +323,16 @@ func TestRetry_DoContext(t *testing.T) {
 	})
 
 	assert.ErrorIs(t, err, context.Canceled, err)
+}
+
+func TestRetryCancelLastAttempt(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := retry.Retry{Attempts: 1}
+	err := r.DoContext(ctx, func() error {
+		cancel()
+		return assert.AnError
+	})
+	require.ErrorIs(t, err, context.Canceled)
 }

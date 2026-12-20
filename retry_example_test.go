@@ -136,8 +136,7 @@ func ExampleStopError_stopErr() {
 }
 
 func ExampleIncrementalDelay() {
-	// This setup will delay 20ms + 40ms + 80ms + 160ms, and a jitters at 5
-	// attempts, until on the 6th attempt that it would succeed.
+	// The five delays start at 20ms and increase by 20ms each, plus jitter.
 	r := &retry.Retry{
 		Attempts: 6,
 		Delay:    20 * time.Millisecond,
@@ -158,8 +157,7 @@ func ExampleIncrementalDelay() {
 }
 
 func ExampleIncrementalDelayMax() {
-	// This setup will delay 20ms + 40ms + 50ms + 50ms, and a jitters at 5
-	// attempts, until on the 6th attempt that it would succeed.
+	// The five delays include jitter and never exceed 50ms each.
 	r := &retry.Retry{
 		Attempts: 6,
 		Delay:    20 * time.Millisecond,

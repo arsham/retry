@@ -42,7 +42,7 @@ func (s StopError) Unwrap() error { return s.Err }
 type Retry struct {
 	Method   DelayMethod
 	Delay    time.Duration
-	MaxDelay time.Duration
+	MaxDelay time.Duration // Positive values cap every delay, including custom methods.
 	Attempts int
 }
 
@@ -60,8 +60,9 @@ func (r Retry) Do(fn1 repeatFunc, fns ...repeatFunc) error {
 }
 
 // DoContext calls fn until it returns nil or a StopError. It delays and
-// retries if the fn returns any errors or panics. If the context is cancelled,
-// it will stop iterating and returns the error reported by ctx.Err() method.
+// retries if the fn returns any errors or panics. Cancellation interrupts
+// waits between attempts and prevents further calls. A running callback
+// must observe ctx itself to stop early.
 // The value of the returned error, or the Err of a StopError, or an error with
 // the panic message will be returned at the last cycle.
 func (r Retry) DoContext(ctx context.Context, fn1 repeatFunc, fns ...repeatFunc) error {
@@ -84,7 +85,26 @@ func (r Retry) DoContext(ctx context.Context, fn1 repeatFunc, fns ...repeatFunc)
 		if errors.As(err, &e) {
 			return e.Err
 		}
-		time.Sleep(method(i+1, r.Delay))
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if i+1 == r.Attempts {
+			return err
+		}
+		delay := method(i+1, r.Delay)
+		if r.MaxDelay > 0 {
+			delay = min(delay, r.MaxDelay)
+		}
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
 	}
 
 	return err
@@ -136,16 +156,17 @@ func IncrementalDelay(attempt int, delay time.Duration) time.Duration {
 // Thundering herd. If the delay is 0, it always returns 0.
 func IncrementalDelayMax(maximum time.Duration) func(int, time.Duration) time.Duration {
 	return func(attempt int, delay time.Duration) time.Duration {
-		if delay == 0 {
+		if delay <= 0 || maximum <= 0 || attempt <= 0 {
 			return 0
 		}
-		if delay > maximum {
-			delay = maximum
+		// Bound the product before multiplying to avoid duration overflow.
+		if time.Duration(attempt) > maximum/delay {
+			return maximum
 		}
-		d := int64(delay)
-		//nolint:gosec // the rand package is used for fast random number generation.
-		jitter := rand.Int64N(d) / 2
+		base := delay * time.Duration(attempt)
+		//nolint:gosec // Jitter does not require cryptographic randomness.
+		jitter := time.Duration(rand.Int64N(int64(delay)) / 2)
 
-		return (delay * time.Duration(attempt)) + time.Duration(jitter)
+		return base + min(jitter, maximum-base)
 	}
 }
